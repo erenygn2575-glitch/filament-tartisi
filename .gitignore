@@ -1,0 +1,19 @@
+# Claude Code'un makineye ozel izin ayarlari (paylasilmaz)
+.claude/settings.local.json
+
+# Arduino derleme ciktilari
+build/
+*.bin
+*.elf
+*.hex
+*.map
+
+# Isletim sistemi artiklari
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Editor gecici dosyalari
+*~
+*.swp
+*.bak

@@ -1,0 +1,147 @@
+rules_version = '2';
+
+// Filament Tartisi - Firestore guvenlik kurallari
+//
+// ONEMLI: Bu projede kimlik dogrulama (Auth) YOK. Ne firmware ne panel
+// oturum aciyor; ikisi de ayni API anahtariyla yaziyor. Dolayisiyla bu
+// kurallar "kim yaziyor" sorusunu degil, "NE yaziliyor" sorusunu denetler.
+// Yani firmware ile paneli birbirinden ayiran sey, dokunduklari ALAN
+// KUMESIDIR. Bu, yanlislikla yapilan yazimlari (ozellikle updateMask
+// unutulunca tum dokumanin ezilmesini) engeller; kotu niyetli birini
+// engellemez. Gercek koruma icin Auth eklenmeli.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /makaralar/{makaraId} {
+
+      // ---------- Yardimcilar ----------
+
+      function yeni() { return request.resource.data; }
+      function eski() { return resource.data; }
+
+      // Degeri gercekten degisen alanlar
+      function degisen() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+
+      // Firmware'in yeni makara acarken yazdigi tam alan kumesi.
+      // Ogretme modu: panelden doldurulacak alanlar BOS acilmali.
+      function firmwareYeniDokuman() {
+        return yeni().keys().hasOnly(['uid', 'brutGram', 'sonTartim', 'sonAlan',
+                                      'siraNo', 'daraGram', 'malzeme', 'renk', 'marka'])
+            && yeni().keys().hasAll(['uid', 'brutGram', 'sonTartim', 'sonAlan',
+                                     'siraNo', 'daraGram', 'malzeme', 'renk', 'marka'])
+            && yeni().uid is string
+            && yeni().uid == makaraId          // dokuman ID'si = RFID UID
+            && yeni().brutGram is number
+            && yeni().brutGram >= 0
+            && yeni().sonTartim is timestamp
+            && yeni().sonAlan is string
+            && yeni().siraNo is int
+            && yeni().siraNo > 0
+            && yeni().daraGram == 0            // dara henuz bilinmiyor
+            && yeni().malzeme == ''
+            && yeni().renk == ''
+            && yeni().marka == '';
+      }
+
+      // Firmware tartim guncellemesi.
+      // Firmware'in updateMask'i uid + brutGram + sonTartim + sonAlan iceriyor;
+      // uid ve sonAlan genelde ayni degerle yazildigi icin cogu zaman
+      // degisen() sadece {brutGram, sonTartim} doner. hasOnly alt kume
+      // kontrolu yaptigi icin ikisi de gecerli.
+      function firmwareTartimGuncelle() {
+        return degisen().hasOnly(['uid', 'brutGram', 'sonTartim', 'sonAlan'])
+            && yeni().brutGram is number
+            && yeni().brutGram >= 0
+            && yeni().sonTartim is timestamp
+            && yeni().sonAlan is string
+            && yeni().uid == eski().uid;       // UID sonradan degistirilemez
+      }
+
+      // Panelin "Duzenle" penceresinden yaptigi guncelleme.
+      //
+      // SENKRON TUTULACAK: asagidaki malzeme listesi ve dara araligi,
+      // panel.html'in en ustundeki MALZEMELER / DARA_MIN / DARA_MAX
+      // sabitleriyle ayni olmali. Panel de ayni araligi kendi icinde
+      // dogruluyor; ayrisirlarsa kullanici "permission-denied" alir.
+      // Yeni malzeme eklenirken guncellenecek uc yer:
+      //   1. panel.html > MALZEMELER
+      //   2. panel.html > YOGUNLUK
+      //   3. buradaki liste
+      function panelBilgiGuncelle() {
+        return degisen().hasOnly(['malzeme', 'renk', 'marka', 'daraGram'])
+            && yeni().malzeme in ['', 'PLA', 'PETG', 'ABS', 'TPU']
+            && yeni().renk is string
+            && yeni().marka is string
+            && yeni().daraGram is number
+            && yeni().daraGram >= 0
+            && yeni().daraGram <= 2000;        // makul dara ust siniri (g)
+      }
+
+      // ---------- Izinler ----------
+
+      // Atolye ici panel, herkes listeyi gorebilsin
+      allow read: if true;
+
+      allow create: if firmwareYeniDokuman();
+      allow update: if firmwareTartimGuncelle() || panelBilgiGuncelle();
+
+      // Makara silme ACIK.
+      //
+      // Onceden kapaliydi ("kaza ile silinmesin") ve silme Firebase
+      // Console'dan elle yapiliyordu. Panele silme ozelligi eklendigi icin
+      // acildi: tek satir silme ve "Tum verileri sil" (toplu temizlik).
+      //
+      // Bu kural yalnizca "makaralar" koleksiyonu icin gecerli; ayarlar/*
+      // ve diger her sey silmeye kapali kalmaya devam ediyor.
+      //
+      // DIKKAT - burada kalan tek koruma katmani panelin kendisi:
+      // Auth yok, API anahtari panelde acik. Yani "sadece panel silebilir"
+      // diye bir denetim YOK; anahtari eline gecirenin attigi DELETE istegi
+      // de bu kuraldan gecer. Paneldeki onay diyaloglari ve "SIL" yazma adimi
+      // KAZAYA karsi, kotu niyete karsi degil. Gercek koruma isteniyorsa
+      // Auth eklenip "allow delete: if request.auth != null" yapilmali.
+      allow delete: if true;
+    }
+
+    // ---------- Sistem ayarlari ----------
+    //
+    // ayarlar/sistem dokumaninda su an tek alan var: kalibrasyonKatsayisi.
+    // Panel bu degeri yazar, firmware acilista GET ile okur ve
+    // olcek.set_scale() ile uygular. Boylece kalibrasyon degistirmek icin
+    // firmware'i yeniden derlemek gerekmiyor.
+    //
+    // makaralar kurallarindaki mantik burada da gecerli: Auth yok, o yuzden
+    // "kim yaziyor" degil "NE yaziliyor" denetleniyor. Yazma izni tek bir
+    // alanla ve pozitif sayiyla sinirli; boylece dokumana baska alan
+    // eklenemiyor, katsayi sifir/negatif yapilip tarti bozulamiyor.
+    match /ayarlar/{ayarId} {
+
+      function katsayiGecerli() {
+        return request.resource.data.kalibrasyonKatsayisi is number
+            && request.resource.data.kalibrasyonKatsayisi > 0;
+      }
+
+      // Firmware acilista okuyor, panel mevcut degeri gosteriyor
+      allow read: if true;
+
+      // Dokuman ilk kez yazildiginda: sadece kalibrasyonKatsayisi olsun
+      allow create: if request.resource.data.keys().hasOnly(['kalibrasyonKatsayisi'])
+                    && katsayiGecerli();
+
+      // Sonraki yazimlarda: sadece kalibrasyonKatsayisi degisebilsin
+      allow update: if request.resource.data.diff(resource.data)
+                           .affectedKeys().hasOnly(['kalibrasyonKatsayisi'])
+                    && katsayiGecerli();
+
+      allow delete: if false;
+    }
+
+    // makaralar ve ayarlar disindaki her sey tamamen kapali
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

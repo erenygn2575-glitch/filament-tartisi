@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Filament Tartısı — Panel</title>
+
+<script>
+  // ============================================================
+  // FIREBASE YAPILANDIRMASI — kendi Firebase projenin bilgilerini buraya gir
+  // (Firebase Console > Proje Ayarları > Genel > "Web uygulamaları" bölümü)
+  // ============================================================
+  const firebaseConfig = {
+    apiKey: "FIREBASE_API_KEY_BURAYA",
+    authDomain: "PROJE_ID.firebaseapp.com",
+    projectId: "PROJE_ID",
+    storageBucket: "PROJE_ID.firebasestorage.app",
+    messagingSenderId: "SENDER_ID",
+    appId: "APP_ID"
+  };
+
+  // ============================================================
+  // MALZEME LİSTESİ — tek kaynak
+  // Düzenle formundaki select ve kalan metre hesabı (YOGUNLUK) buradan
+  // beslenir. Yeni malzeme eklerken ÜÇ yeri birlikte güncelle:
+  //   1. buradaki MALZEMELER dizisi
+  //   2. panel.html içindeki YOGUNLUK tablosu (g/cm3 değeri)
+  //   3. firestore.rules > panelBilgiGuncelle() içindeki malzeme listesi
+  // Üçü ayrışırsa panel kaydedemez (permission-denied) veya kalan metre
+  // hesaplanamaz.
+  // ============================================================
+  const MALZEMELER = ["PLA", "PETG", "ABS", "TPU"];
+
+  // Dara sınırları — firestore.rules ile aynı olmalı
+  const DARA_MIN = 0;
+  const DARA_MAX = 2000;
+
+  // Kalibrasyon katsayısı — ayarlar/sistem dokümanı okunamazsa gösterilecek
+  // değer. Firmware'deki KALIBRASYON sabitiyle aynı olmalı.
+  const KALIBRASYON_VARSAYILAN = 437.0;
+  // ============================================================
+</script>
+
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-border: #2a2f3a;
+    --text: #e6e8ec;
+    --text-dim: #9aa2b1;
+    --accent: #4f8cff;
+    --red: #ff5c5c;
+    --red-bg: rgba(255, 92, 92, 0.12);
+    --gray-bg: rgba(154, 162, 177, 0.10);
+    --green: #4caf7d;
+    --yellow: #e8b339;
+    --yellow-bg: rgba(232, 179, 57, 0.14);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 15px;
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 4px 0;
+  }
+  .altyazi {
+    color: var(--text-dim);
+    margin: 0 0 24px 0;
+    font-size: 13px;
+  }
+  /* Başlık solda, dişli ikonu sağ üstte */
+  .ustbar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  #ayarlar-ac {
+    flex: 0 0 auto;
+    font-size: 17px;
+    line-height: 1;
+    padding: 8px 12px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 18px;
+    margin-bottom: 20px;
+  }
+  .panel h2 {
+    font-size: 15px;
+    margin: 0 0 14px 0;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  /* --- Özet kartları --- */
+  .ozet {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 12px;
+  }
+  .kart {
+    background: var(--bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .kart .deger {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .kart .baslik {
+    font-size: 12px;
+    color: var(--text-dim);
+    margin-top: 5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .kart .not {
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 7px;
+  }
+  /* Renk sadece sayaç sıfırdan büyükken uygulanır (bkz. ozetiCiz) */
+  .kart.dusuk { border-color: var(--red); background: var(--red-bg); }
+  .kart.dusuk .deger { color: var(--red); }
+  .kart.bayat .deger { color: var(--text-dim); }
+  .kart.yeni { border-color: var(--yellow); background: var(--yellow-bg); }
+  .kart.yeni .deger { color: var(--yellow); }
+  .ozet-bos {
+    grid-column: 1 / -1;   /* grid'de tek sütuna sıkışmasın */
+    margin: 0;
+    padding: 14px 0;
+    color: var(--text-dim);
+    font-size: 14px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--panel-border);
+    white-space: nowrap;
+  }
+  th {
+    color: var(--text-dim);
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  tr.dusuk-stok td { background: var(--red-bg); }
+  tr.bayat td { background: var(--gray-bg); color: var(--text-dim); }
+  /* "yeni" en sonda: malzemesi girilmemis makara her durumda sari gorunsun */
+  tr.yeni td { background: var(--yellow-bg); color: var(--text); }
+  .etiket {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-left: 6px;
+  }
+  .etiket.dusuk { background: var(--red); color: #1a0000; }
+  .etiket.bayat { background: var(--text-dim); color: #1a1a1a; }
+  .etiket.yeni { background: var(--yellow); color: #1a1400; }
+  .form-satir {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+    flex-wrap: wrap;
+  }
+  .alan {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .alan label {
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  select, input[type=number], input[type=text] {
+    background: #0f1115;
+    border: 1px solid var(--panel-border);
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 14px;
+    min-width: 220px;
+  }
+  input[type=number] { min-width: 140px; }
+  button {
+    background: var(--accent);
+    color: white;
+    border: none;
+    padding: 9px 18px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { opacity: 0.6; cursor: default; }
+  button.buton-ikincil {
+    background: var(--panel-border);
+    color: var(--text);
+  }
+  button.buton-kucuk {
+    padding: 5px 12px;
+    font-size: 12px;
+  }
+  /* Geri alinamaz islemler. Ana hatti kirmizi, dolgusu sonuk:
+     kazayla tiklanmasin diye goze carpsin ama "Kaydet" kadar davetkar olmasin. */
+  button.buton-tehlike {
+    background: var(--red-bg);
+    color: var(--red);
+    border: 1px solid var(--red);
+  }
+  button.buton-tehlike:hover {
+    background: var(--red);
+    color: white;
+    filter: none;
+  }
+  /* Onay penceresindeki asil silme butonu: bilincli secim, dolu kirmizi */
+  button.buton-tehlike-dolu {
+    background: var(--red);
+    color: white;
+  }
+
+  /* Panel basligi + sagda islem butonu (Ozet panelindeki "Tum verileri sil") */
+  .panel-basligi {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 14px 0;
+  }
+  .panel-basligi h2 { margin: 0; }
+
+  /* Tablo satirindaki Duzenle + Sil ikilisi */
+  .satir-dugmeler {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+
+  /* --- Pencereler: düzenle (öğretme modu) + ayarlar + toplu silme --- */
+  #duzenle-katman,
+  #ayarlar-katman,
+  #tumunu-sil-katman {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    z-index: 10;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  #duzenle-katman.acik,
+  #ayarlar-katman.acik,
+  #tumunu-sil-katman.acik { display: flex; }
+  #duzenle-kutu,
+  #ayarlar-kutu,
+  #tumunu-sil-kutu {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 22px;
+    width: 100%;
+    max-width: 420px;
+  }
+  #duzenle-kutu h2,
+  #ayarlar-kutu h2,
+  #tumunu-sil-kutu h2 {
+    font-size: 15px;
+    margin: 0 0 4px 0;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  #duzenle-uid {
+    color: var(--text-dim);
+    font-size: 12px;
+    margin: 0 0 18px 0;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  #duzenle-kutu .alan,
+  #ayarlar-kutu .alan,
+  #tumunu-sil-kutu .alan { margin-bottom: 14px; }
+  #duzenle-kutu .alan select,
+  #duzenle-kutu .alan input,
+  #ayarlar-kutu .alan input,
+  #tumunu-sil-kutu .alan input { width: 100%; min-width: 0; }
+  #duzenle-net {
+    font-size: 13px;
+    color: var(--text-dim);
+    margin: 4px 0 18px 0;
+  }
+  #duzenle-hata,
+  #ayarlar-hata,
+  #tumunu-sil-hata {
+    display: none;
+    margin: 0 0 16px 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--red-bg);
+    border: 1px solid var(--red);
+    color: var(--red);
+    font-size: 13px;
+  }
+  #duzenle-hata.acik,
+  #ayarlar-hata.acik,
+  #tumunu-sil-hata.acik { display: block; }
+
+  /* Toplu silme penceresi: kirmizi uyari kutusu ve asama metni */
+  #tumunu-sil-uyari {
+    margin: 0 0 16px 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--red-bg);
+    border: 1px solid var(--red);
+    color: var(--red);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  #tumunu-sil-durum {
+    font-size: 13px;
+    color: var(--text-dim);
+    margin: 4px 0 18px 0;
+  }
+  /* 2. asama (SIL yazma alani) ilk acilista gizli */
+  #tumunu-sil-asama2 { display: none; }
+  #tumunu-sil-asama2.acik { display: block; }
+  /* Sarı uyarı: değişiklik ancak tartı yeniden başlayınca etkili olur */
+  #ayarlar-uyari {
+    margin: 0 0 16px 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--yellow-bg);
+    border: 1px solid var(--yellow);
+    color: var(--yellow);
+    font-size: 13px;
+  }
+  #ayarlar-durum {
+    font-size: 13px;
+    color: var(--text-dim);
+    margin: 4px 0 18px 0;
+  }
+  #duzenle-dugmeler,
+  #ayarlar-dugmeler,
+  #tumunu-sil-dugmeler {
+    display: flex;
+    gap: 10px;
+    justify-content: flex-end;
+  }
+  #hata {
+    display: none;
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--red-bg);
+    border: 1px solid var(--red);
+    color: var(--red);
+    font-size: 13px;
+  }
+  #sonuc {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-size: 14px;
+    display: none;
+  }
+  #sonuc.yeter {
+    display: block;
+    background: rgba(76, 175, 125, 0.14);
+    border: 1px solid var(--green);
+    color: var(--green);
+  }
+  #sonuc.yetmez {
+    display: block;
+    background: var(--red-bg);
+    border: 1px solid var(--red);
+    color: var(--red);
+  }
+
+  /* ================= MOBİL (768px altı) ================= */
+  @media (max-width: 768px) {
+    body { padding: 14px; }
+    .panel { padding: 14px; }
+
+    /* Özet: 5 sütun -> 2 sütun. Tek kalan 5. kart tam genişlik olsun */
+    .ozet { grid-template-columns: repeat(2, 1fr); }
+    .kart:last-child { grid-column: 1 / -1; }
+    .kart .deger { font-size: 21px; }
+
+    /* --- Tablo -> kart görünümü --- */
+    table, tbody, tr, td { display: block; width: 100%; }
+    thead { display: none; }              /* başlıklar data-label'a taşındı */
+
+    tbody tr {
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+
+    /* flex-end + label'da margin-right:auto — değer birden fazla parçadan
+       oluştuğunda (ör. "120 g" + rozet) parçalar sağda bitişik kalsın.
+       space-between kullanılsaydı her parça ayrı ayrı dağılırdı. */
+    tbody td {
+      display: flex;
+      justify-content: flex-end;
+      align-items: baseline;
+      gap: 8px;
+      white-space: normal;
+      text-align: right;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--panel-border);
+    }
+    /* Alan adı hücrenin soluna yazılır */
+    tbody td::before {
+      content: attr(data-label);
+      color: var(--text-dim);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      text-align: left;
+      flex: 0 0 auto;
+      margin-right: auto;
+    }
+    tbody td .etiket { margin-left: 0; }
+
+    /* data-label'i olmayan hücreler ("Kayıt yok", "Yükleniyor" satırları) */
+    tbody td:not([data-label]) { display: block; text-align: center; }
+    tbody td:not([data-label])::before { content: none; }
+
+    /* Düzenle + Sil kartın altında, ikisi yan yana tam genişlik */
+    tbody td.hucre-duzenle {
+      display: block;
+      border-bottom: none;
+      padding: 10px 12px 12px 12px;
+    }
+    tbody td.hucre-duzenle::before { content: none; }
+    tbody td.hucre-duzenle button {
+      flex: 1;
+      padding: 11px;
+      font-size: 14px;
+    }
+
+    /* Özet panelinin başlığı ile "Tüm verileri sil" alt alta geçsin */
+    .panel-basligi {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    .panel-basligi button { width: 100%; }
+
+    /* --- Baskı öncesi kontrol formu: alt alta --- */
+    .form-satir {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
+    }
+    .form-satir .alan { width: 100%; }
+    select, input[type=number], input[type=text] {
+      width: 100%;
+      min-width: 0;
+    }
+    .form-satir button { width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<div class="ustbar">
+  <div>
+    <h1>Filament Tartısı — Panel</h1>
+    <p class="altyazi">Firestore "makaralar" koleksiyonundan besleniyor.</p>
+  </div>
+  <button id="ayarlar-ac" class="buton-ikincil" title="Ayarlar" aria-label="Ayarlar">⚙</button>
+</div>
+
+<div class="panel">
+  <div class="panel-basligi">
+    <h2>Özet</h2>
+    <button id="tumunu-sil-ac" class="buton-tehlike buton-kucuk">Tüm verileri sil</button>
+  </div>
+  <div class="ozet" id="ozet"></div>
+</div>
+
+<div class="panel">
+  <h2>Makara Listesi</h2>
+  <div id="hata"></div>
+  <table>
+    <thead>
+      <tr>
+        <th>Sıra No</th>
+        <th>Malzeme</th>
+        <th>Renk</th>
+        <th>Marka</th>
+        <th>Net (g)</th>
+        <th>Kalan (m)</th>
+        <th>Son Tartım</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="makara-govde"></tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h2>Baskı Öncesi Kontrol</h2>
+  <div class="form-satir">
+    <div class="alan">
+      <label for="makara-sec">Makara</label>
+      <select id="makara-sec"></select>
+    </div>
+    <div class="alan">
+      <label for="tahmini-gram">Slicer tahmini (g)</label>
+      <input type="number" id="tahmini-gram" min="0" step="1" placeholder="örn. 45">
+    </div>
+    <button onclick="kontrolEt()">Kontrol Et</button>
+  </div>
+  <div id="sonuc"></div>
+</div>
+
+<!-- Öğretme modu: makara bilgilerini girme penceresi -->
+<div id="duzenle-katman">
+  <div id="duzenle-kutu">
+    <h2>Makara Bilgileri</h2>
+    <p id="duzenle-uid"></p>
+
+    <div class="alan">
+      <label for="duzenle-malzeme">Malzeme</label>
+      <!-- Seçenekler MALZEMELER dizisinden JS ile doldurulur -->
+      <select id="duzenle-malzeme"></select>
+    </div>
+
+    <div class="alan">
+      <label for="duzenle-renk">Renk</label>
+      <input type="text" id="duzenle-renk" placeholder="örn. Kırmızı">
+    </div>
+
+    <div class="alan">
+      <label for="duzenle-marka">Marka</label>
+      <input type="text" id="duzenle-marka" placeholder="örn. Porima">
+    </div>
+
+    <div class="alan">
+      <label for="duzenle-dara">Dara — boş makara ağırlığı (g)</label>
+      <input type="number" id="duzenle-dara" min="0" max="2000" step="1" placeholder="örn. 215">
+    </div>
+
+    <p id="duzenle-net"></p>
+    <div id="duzenle-hata"></div>
+
+    <div id="duzenle-dugmeler">
+      <button class="buton-ikincil" onclick="duzenleKapat()">Vazgeç</button>
+      <button id="duzenle-kaydet" onclick="duzenleKaydet()">Kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- Ayarlar: kalibrasyon katsayısı (ayarlar/sistem dokümanı) -->
+<div id="ayarlar-katman">
+  <div id="ayarlar-kutu">
+    <h2>Ayarlar</h2>
+    <p id="ayarlar-durum">Yükleniyor...</p>
+
+    <div class="alan">
+      <label for="ayarlar-kalibrasyon">Kalibrasyon katsayısı</label>
+      <input type="number" id="ayarlar-kalibrasyon" step="0.01" min="0" placeholder="örn. 437.0">
+    </div>
+
+    <p id="ayarlar-uyari">Değiştirdikten sonra tartıyı yeniden başlatın (RESET butonu)</p>
+    <div id="ayarlar-hata"></div>
+
+    <div id="ayarlar-dugmeler">
+      <button class="buton-ikincil" onclick="ayarlarKapat()">Vazgeç</button>
+      <button id="ayarlar-kaydet" onclick="ayarlarKaydet()">Kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toplu silme: iki asamali onay (uyari -> "SIL" yazma) -->
+<div id="tumunu-sil-katman">
+  <div id="tumunu-sil-kutu">
+    <h2>Tüm Verileri Sil</h2>
+
+    <div id="tumunu-sil-uyari"></div>
+    <p id="tumunu-sil-durum"></p>
+
+    <!-- 2. asama: sadece 1. onaydan sonra gorunur -->
+    <div id="tumunu-sil-asama2">
+      <div class="alan">
+        <label for="tumunu-sil-metin">Onaylamak için <strong>SIL</strong> yazın</label>
+        <input type="text" id="tumunu-sil-metin" placeholder="SIL" autocomplete="off">
+      </div>
+    </div>
+
+    <div id="tumunu-sil-hata"></div>
+
+    <div id="tumunu-sil-dugmeler">
+      <button class="buton-ikincil" onclick="tumunuSilKapat()">Vazgeç</button>
+      <button id="tumunu-sil-onayla" class="buton-tehlike-dolu" onclick="tumunuSilIlerle()">Devam</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
+  import {
+    getFirestore, collection, getDocs, doc, updateDoc, getDoc, setDoc, deleteDoc
+  } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // --- Sabitler (CLAUDE.md'deki değerler) ---
+  // Anahtarlar dosyanın en üstündeki MALZEMELER ile aynı olmalı
+  const YOGUNLUK = { PLA: 1.24, PETG: 1.27, ABS: 1.04, TPU: 1.21 }; // g/cm3
+
+  // İki liste ayrışırsa sessizce yanlış sonuç vermesin, uyar
+  MALZEMELER.forEach(m => {
+    if (!YOGUNLUK[m]) {
+      console.warn(`YOGUNLUK tablosunda "${m}" yok — bu malzeme için kalan metre hesaplanamaz.`);
+    }
+  });
+
+  const CAP_CM = 0.175; // 1.75 mm
+  const DUSUK_STOK_SINIRI = 200; // gram
+  const BAYAT_GUN_SINIRI = 7;
+  const GUVENLIK_PAYI = 1.1; // %10
+
+  // Firestore'dan son yüklenen makaralar (kontrolEt bu diziyi kullanır)
+  let makaralarState = [];
+
+  // --- Hesaplamalar ---
+  // Firmware yeni makarayi daraGram: 0 ile acar; alanlar eksikse 0 kabul et.
+  function netGramHesapla(m) {
+    return (m.brutGram ?? 0) - (m.daraGram ?? 0);
+  }
+
+  // Malzeme henuz girilmemisse yogunluk bilinmiyor -> null
+  function kalanMetreHesapla(netGram, malzeme) {
+    const yogunluk = YOGUNLUK[malzeme];
+    if (!yogunluk) return null;
+    const hacimCm3 = netGram / yogunluk;
+    const kesitAlaniCm2 = Math.PI * Math.pow(CAP_CM / 2, 2);
+    const uzunlukCm = hacimCm3 / kesitAlaniCm2;
+    return uzunlukCm / 100;
+  }
+
+  // Ogretme modu: malzemesi girilmemis makara "yeni", bilgisi eksik demektir
+  function yeniMakaraMi(m) {
+    return !m.malzeme;
+  }
+
+  function bayatMi(sonTartimIso) {
+    const gecenGun = (Date.now() - new Date(sonTartimIso).getTime()) / (24 * 60 * 60 * 1000);
+    return gecenGun > BAYAT_GUN_SINIRI;
+  }
+
+  function tarihFormatla(iso) {
+    return new Date(iso).toLocaleString("tr-TR", {
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit"
+    });
+  }
+
+  // Firestore Timestamp veya ISO string, ikisini de kabul et
+  function sonTartimIsoDegeri(deger) {
+    if (!deger) return null;
+    if (typeof deger === "string") return deger;
+    if (typeof deger.toDate === "function") return deger.toDate().toISOString();
+    return null;
+  }
+
+  function hataGoster(hata) {
+    const kutu = document.getElementById("hata");
+    kutu.textContent = "Hata: " + (hata && hata.message ? hata.message : String(hata));
+    kutu.style.display = "block";
+  }
+
+  function hataGizle() {
+    const kutu = document.getElementById("hata");
+    kutu.style.display = "none";
+    kutu.textContent = "";
+  }
+
+  function yapilandirmaBosMu() {
+    return !firebaseConfig.projectId || !firebaseConfig.apiKey;
+  }
+
+  // --- Özet kartları ---
+  // makaralarState'ten hesaplanır, tabloyla aynı yardımcı fonksiyonları kullanır
+  function ozetiCiz() {
+    const kutu = document.getElementById("ozet");
+
+    if (makaralarState.length === 0) {
+      kutu.innerHTML = `<p class="ozet-bos">Henüz makara yok</p>`;
+      return;
+    }
+
+    let toplamNet = 0;
+    let netHaric = 0;   // darası girilmemiş, net toplamına katılamayan makara
+    let dusukStok = 0;
+    let bayat = 0;
+    let yeni = 0;
+
+    makaralarState.forEach(m => {
+      if (yeniMakaraMi(m)) {
+        // Dara girilmeden net anlamsız: toplama da düşük stok sayımına da katma
+        yeni++;
+        netHaric++;
+      } else {
+        const netGram = netGramHesapla(m);
+        toplamNet += netGram;
+        if (netGram < DUSUK_STOK_SINIRI) dusukStok++;
+      }
+
+      const sonTartim = sonTartimIsoDegeri(m.sonTartim);
+      if (sonTartim && bayatMi(sonTartim)) bayat++;
+    });
+
+    const kartlar = [
+      { deger: makaralarState.length, baslik: "Makara" },
+      {
+        deger: (toplamNet / 1000).toFixed(1) + " kg",
+        baslik: "Toplam net",
+        not: netHaric > 0 ? `${netHaric} makara hariç (dara girilmemiş)` : ""
+      },
+      { deger: dusukStok, baslik: "Düşük stok", sinif: dusukStok > 0 ? "dusuk" : "" },
+      { deger: bayat,     baslik: "Bayat kayıt", sinif: bayat > 0 ? "bayat" : "" },
+      { deger: yeni,      baslik: "Yeni makara", sinif: yeni > 0 ? "yeni" : "" }
+    ];
+
+    kutu.innerHTML = kartlar.map(k => `
+      <div class="kart ${k.sinif ?? ""}">
+        <div class="deger">${k.deger}</div>
+        <div class="baslik">${k.baslik}</div>
+        ${k.not ? `<div class="not">${k.not}</div>` : ""}
+      </div>
+    `).join("");
+  }
+
+  // --- Firestore'dan oku, tabloyu ve seçim kutusunu doldur ---
+  async function makaralariYukle() {
+    const govde = document.getElementById("makara-govde");
+    const secKutu = document.getElementById("makara-sec");
+    hataGizle();
+    secKutu.innerHTML = "";
+
+    if (yapilandirmaBosMu()) {
+      govde.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-dim); padding:20px;">firebaseConfig boş — dosyanın en üstündeki bloğu doldur.</td></tr>`;
+      makaralarState = [];
+      ozetiCiz();
+      return;
+    }
+
+    govde.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-dim); padding:20px;">Yükleniyor...</td></tr>`;
+
+    try {
+      const anlik = await getDocs(collection(db, "makaralar"));
+      makaralarState = [];
+      anlik.forEach(belge => makaralarState.push({ id: belge.id, ...belge.data() }));
+      makaralarState.sort((a, b) => (a.siraNo ?? 0) - (b.siraNo ?? 0));
+
+      ozetiCiz();
+      govde.innerHTML = "";
+
+      if (makaralarState.length === 0) {
+        govde.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-dim); padding:20px;">Kayıt yok.</td></tr>`;
+        return;
+      }
+
+      makaralarState.forEach(m => {
+        const yeni = yeniMakaraMi(m);
+        const netGram = netGramHesapla(m);
+        const kalanMetre = kalanMetreHesapla(netGram, m.malzeme);
+        // Yeni makarada dara henuz girilmedi, net anlamsiz -> stok uyarisi verme
+        const dusukStok = !yeni && netGram < DUSUK_STOK_SINIRI;
+        const sonTartim = sonTartimIsoDegeri(m.sonTartim);
+        const bayat = sonTartim ? bayatMi(sonTartim) : false;
+
+        const satir = document.createElement("tr");
+        if (dusukStok) satir.classList.add("dusuk-stok");
+        if (bayat) satir.classList.add("bayat");
+        if (yeni) satir.classList.add("yeni");
+
+        // data-label: mobilde tablo karta dönüşürken alan adı olarak kullanılıyor
+        satir.innerHTML = `
+          <td data-label="Sıra No">${m.siraNo ?? "-"}</td>
+          <td data-label="Malzeme">${m.malzeme || '<span class="etiket yeni">yeni makara — düzenle</span>'}</td>
+          <td data-label="Renk">${m.renk || "-"}</td>
+          <td data-label="Marka">${m.marka || "-"}</td>
+          <td data-label="Net">${netGram} g ${dusukStok ? '<span class="etiket dusuk">düşük stok</span>' : ""}</td>
+          <td data-label="Kalan">${kalanMetre === null ? "-" : kalanMetre.toFixed(1) + " m"}</td>
+          <td data-label="Son Tartım">${sonTartim ? tarihFormatla(sonTartim) : "-"} ${bayat ? '<span class="etiket bayat">bayat</span>' : ""}</td>
+          <td class="hucre-duzenle">
+            <div class="satir-dugmeler">
+              <button class="buton-ikincil buton-kucuk" data-duzenle="${m.id}">Düzenle</button>
+              <button class="buton-tehlike buton-kucuk" data-sil="${m.id}">Sil</button>
+            </div>
+          </td>
+        `;
+        satir.querySelector("[data-duzenle]")
+             .addEventListener("click", () => duzenleAc(m.id));
+        satir.querySelector("[data-sil]")
+             .addEventListener("click", () => makaraSil(m.id));
+        govde.appendChild(satir);
+
+        const secenek = document.createElement("option");
+        secenek.value = m.id;
+        const ad = yeni ? "yeni makara" : `${m.malzeme} ${m.renk ?? ""}`.trim();
+        secenek.textContent = `#${m.siraNo ?? "?"} — ${ad} (${netGram} g)`;
+        secKutu.appendChild(secenek);
+      });
+    } catch (hata) {
+      govde.innerHTML = "";
+      hataGoster(hata);
+    }
+  }
+
+  // --- Baskı öncesi kontrol ---
+  function kontrolEt() {
+    const sonucKutusu = document.getElementById("sonuc");
+
+    if (makaralarState.length === 0) {
+      sonucKutusu.className = "yetmez";
+      sonucKutusu.textContent = "Kontrol edilecek makara verisi yok.";
+      return;
+    }
+
+    const secilenId = document.getElementById("makara-sec").value;
+    const tahminiGram = Number(document.getElementById("tahmini-gram").value);
+
+    if (!tahminiGram || tahminiGram <= 0) {
+      sonucKutusu.className = "yetmez";
+      sonucKutusu.textContent = "Önce geçerli bir tahmini gram gir.";
+      return;
+    }
+
+    const makara = makaralarState.find(m => m.id === secilenId);
+
+    // Dara girilmeden net anlamsiz olur, yanlis "yeter" cevabi verme
+    if (yeniMakaraMi(makara)) {
+      sonucKutusu.className = "yetmez";
+      sonucKutusu.textContent =
+        "Bu makaranın bilgileri henüz girilmemiş (dara bilinmiyor). Önce listeden \"Düzenle\" ile malzeme ve darayı gir.";
+      return;
+    }
+
+    const netGram = netGramHesapla(makara);
+    const yeterliMi = netGram >= tahminiGram * GUVENLIK_PAYI;
+
+    if (yeterliMi) {
+      sonucKutusu.className = "yeter";
+      sonucKutusu.textContent =
+        `Yeter. Makarada ${netGram} g var, baskı için (%10 payla) ${(tahminiGram * GUVENLIK_PAYI).toFixed(0)} g gerekiyor.`;
+    } else {
+      sonucKutusu.className = "yetmez";
+      sonucKutusu.textContent =
+        `Bu baskı yetmez! Makarada ${netGram} g var, baskı için (%10 payla) ${(tahminiGram * GUVENLIK_PAYI).toFixed(0)} g gerekiyor.`;
+    }
+  }
+
+  // --- Öğretme modu: makara bilgilerini düzenleme ---
+
+  // Penceresi açık olan makaranın doküman id'si
+  let duzenlenenId = null;
+
+  // Malzeme seçeneklerini MALZEMELER dizisinden üret
+  function malzemeSecimiDoldur() {
+    const kutu = document.getElementById("duzenle-malzeme");
+    kutu.innerHTML = "";
+
+    const bos = document.createElement("option");
+    bos.value = "";
+    bos.textContent = "— seçilmedi —";
+    kutu.appendChild(bos);
+
+    MALZEMELER.forEach(m => {
+      const secenek = document.createElement("option");
+      secenek.value = m;
+      secenek.textContent = m;
+      kutu.appendChild(secenek);
+    });
+  }
+
+  function duzenleHataGoster(mesaj) {
+    const kutu = document.getElementById("duzenle-hata");
+    kutu.textContent = mesaj;
+    kutu.classList.add("acik");
+  }
+
+  function duzenleHataGizle() {
+    const kutu = document.getElementById("duzenle-hata");
+    kutu.classList.remove("acik");
+    kutu.textContent = "";
+  }
+
+  // Form alanlarını okur ve doğrular.
+  // Geçerliyse yazılacak nesneyi, değilse null döner (hata kutusu doldurulur).
+  function duzenleFormuOku() {
+    duzenleHataGizle();
+
+    const daraHam = document.getElementById("duzenle-dara").value.trim();
+    const dara = daraHam === "" ? 0 : Number(daraHam);
+
+    // HTML min/max yazmayı engellemiyor, JS ile de kontrol et.
+    // Aralık firestore.rules ile aynı; burada durdurmazsak Firestore
+    // permission-denied döner ve kullanıcı sebebini anlamaz.
+    if (!Number.isFinite(dara) || dara < DARA_MIN || dara > DARA_MAX) {
+      duzenleHataGoster(`Dara ${DARA_MIN}-${DARA_MAX} gram arasında olmalı`);
+      return null;
+    }
+
+    return {
+      malzeme: document.getElementById("duzenle-malzeme").value,
+      renk: document.getElementById("duzenle-renk").value.trim(),
+      marka: document.getElementById("duzenle-marka").value.trim(),
+      daraGram: dara
+    };
+  }
+
+  function duzenleAc(id) {
+    const m = makaralarState.find(x => x.id === id);
+    if (!m) return;
+
+    duzenlenenId = id;
+    document.getElementById("duzenle-uid").textContent =
+      `UID: ${m.uid ?? id}   •   Brüt: ${m.brutGram ?? 0} g`;
+    document.getElementById("duzenle-malzeme").value = m.malzeme ?? "";
+    document.getElementById("duzenle-renk").value = m.renk ?? "";
+    document.getElementById("duzenle-marka").value = m.marka ?? "";
+    document.getElementById("duzenle-dara").value = m.daraGram ?? 0;
+
+    duzenleHataGizle();
+    netOnizlemeGuncelle();
+    document.getElementById("duzenle-katman").classList.add("acik");
+  }
+
+  function duzenleKapat() {
+    duzenlenenId = null;
+    duzenleHataGizle();
+    document.getElementById("duzenle-katman").classList.remove("acik");
+  }
+
+  // Dara yazılırken net ve kalan metreyi canlı göster (netGram = brutGram - daraGram)
+  function netOnizlemeGuncelle() {
+    duzenleHataGizle();   // kullanıcı değeri düzeltmeye başladı, uyarıyı kaldır
+
+    const m = makaralarState.find(x => x.id === duzenlenenId);
+    if (!m) return;
+
+    const dara = Number(document.getElementById("duzenle-dara").value) || 0;
+    const malzeme = document.getElementById("duzenle-malzeme").value;
+    const netGram = (m.brutGram ?? 0) - dara;
+    const kalanMetre = kalanMetreHesapla(netGram, malzeme);
+
+    let metin = `Net: ${netGram} g`;
+    if (kalanMetre !== null) metin += `   •   Kalan: ${kalanMetre.toFixed(1)} m`;
+    if (netGram < 0) metin += "   •   dara brütten büyük, kontrol et";
+    document.getElementById("duzenle-net").textContent = metin;
+  }
+
+  // Sadece bu 4 alanı PATCH eder. updateDoc alan maskesiyle çalışır:
+  // brutGram / sonTartim / sonAlan / siraNo alanlarına dokunmaz, firmware'in
+  // yazdığı tartım verisi korunur.
+  async function duzenleKaydet() {
+    if (!duzenlenenId) return;
+    hataGizle();
+
+    // Doğrulama Firestore'a gitmeden önce; hatalıysa istek hiç atılmaz
+    const veri = duzenleFormuOku();
+    if (!veri) return;
+
+    const dugme = document.getElementById("duzenle-kaydet");
+    dugme.disabled = true;
+    dugme.textContent = "Kaydediliyor...";
+
+    try {
+      await updateDoc(doc(db, "makaralar", duzenlenenId), veri);
+      duzenleKapat();
+      await makaralariYukle();
+    } catch (hata) {
+      hataGoster(hata);
+    } finally {
+      dugme.disabled = false;
+      dugme.textContent = "Kaydet";
+    }
+  }
+
+  // --- Silme ---
+  //
+  // firestore.rules'ta makaralar koleksiyonu icin "allow delete" acildi.
+  // Auth olmadigi icin sunucu tarafinda "kim siliyor" denetlenemiyor;
+  // buradaki onay adimlari KAZAYA karsi, kotu niyete karsi degil.
+
+  // Tek makara silme. Onay metni kullanicinin UID'yi gormesini sagliyor ki
+  // yanlis satiri silmesin (tabloda UID sutunu yok, sadece sira no var).
+  async function makaraSil(id) {
+    const m = makaralarState.find(x => x.id === id);
+    if (!m) return;
+
+    const uid = m.uid ?? id;
+    if (!confirm(`Bu makarayı silmek istediğinize emin misiniz? (UID: ${uid})`)) return;
+
+    hataGizle();
+    try {
+      await deleteDoc(doc(db, "makaralar", id));
+      // Liste + ozet kartlari birlikte tazelenir (ozetiCiz makaralariYukle icinde)
+      await makaralariYukle();
+    } catch (hata) {
+      hataGoster(hata);
+    }
+  }
+
+  // --- Toplu silme: iki asamali onay ---
+  //
+  // Asama 1: uyari + "Devam"
+  // Asama 2: "SIL" yazma alani + "Kalici olarak sil"
+  // Yanlislikla iki kere Enter'a basmakla silinmesin diye metin dogrulamasi var.
+
+  let tumunuSilAsama = 1;
+  let tumunuSilCalisiyor = false;
+
+  function tumunuSilHataGoster(mesaj) {
+    const kutu = document.getElementById("tumunu-sil-hata");
+    kutu.textContent = mesaj;
+    kutu.classList.add("acik");
+  }
+
+  function tumunuSilHataGizle() {
+    const kutu = document.getElementById("tumunu-sil-hata");
+    kutu.classList.remove("acik");
+    kutu.textContent = "";
+  }
+
+  function tumunuSilAc() {
+    tumunuSilAsama = 1;
+    tumunuSilHataGizle();
+
+    document.getElementById("tumunu-sil-uyari").textContent =
+      "TÜM makaralar silinecek, geri alınamaz. Emin misiniz?";
+    document.getElementById("tumunu-sil-durum").textContent =
+      `Silinecek kayıt sayısı: ${makaralarState.length}`;
+    document.getElementById("tumunu-sil-asama2").classList.remove("acik");
+    document.getElementById("tumunu-sil-metin").value = "";
+
+    const dugme = document.getElementById("tumunu-sil-onayla");
+    dugme.disabled = false;
+    dugme.textContent = "Devam";
+
+    document.getElementById("tumunu-sil-katman").classList.add("acik");
+  }
+
+  function tumunuSilKapat() {
+    // Silme surerken kapatma: yarim kalan istekler tutarsiz liste birakir
+    if (tumunuSilCalisiyor) return;
+    tumunuSilHataGizle();
+    document.getElementById("tumunu-sil-katman").classList.remove("acik");
+  }
+
+  // Onayla butonu: 1. asamada 2. asamayi acar, 2. asamada silmeyi baslatir
+  function tumunuSilIlerle() {
+    if (tumunuSilAsama === 1) {
+      tumunuSilAsama = 2;
+      tumunuSilHataGizle();
+
+      document.getElementById("tumunu-sil-uyari").textContent =
+        "Gerçekten tüm verileri silmek için 'SIL' yazın.";
+      document.getElementById("tumunu-sil-asama2").classList.add("acik");
+      document.getElementById("tumunu-sil-onayla").textContent = "Kalıcı olarak sil";
+      document.getElementById("tumunu-sil-metin").focus();
+      return;
+    }
+    tumunuSilCalistir();
+  }
+
+  async function tumunuSilCalistir() {
+    tumunuSilHataGizle();
+
+    const yazilan = document.getElementById("tumunu-sil-metin").value.trim();
+    if (yazilan !== "SIL") {
+      tumunuSilHataGoster("Onaylamak için büyük harfle SIL yazmalısınız.");
+      return;
+    }
+
+    const dugme = document.getElementById("tumunu-sil-onayla");
+    const durum = document.getElementById("tumunu-sil-durum");
+    tumunuSilCalisiyor = true;
+    dugme.disabled = true;
+
+    try {
+      // makaralarState sayfa yuklendiginde alinmisti; o sirada firmware yeni
+      // makara acmis olabilir. Silmeden once koleksiyonu tazeden oku ki
+      // "tumunu sil" gercekten tumunu silsin.
+      const anlik = await getDocs(collection(db, "makaralar"));
+      const idler = anlik.docs.map(b => b.id);
+
+      if (idler.length === 0) {
+        durum.textContent = "Silinecek kayıt yok.";
+        tumunuSilCalisiyor = false;
+        dugme.disabled = false;
+        await makaralariYukle();
+        return;
+      }
+
+      // Sirayla siliniyor: ~20 makaralik atolye icin hizli, ve hangi
+      // dokumanin basarisiz oldugunu tek tek raporlayabiliyoruz.
+      let silinen = 0;
+      const basarisiz = [];
+
+      for (const id of idler) {
+        dugme.textContent = `Siliniyor ${silinen + 1}/${idler.length}...`;
+        try {
+          await deleteDoc(doc(db, "makaralar", id));
+          silinen++;
+        } catch (hata) {
+          basarisiz.push(id);
+        }
+      }
+
+      tumunuSilCalisiyor = false;
+
+      if (basarisiz.length > 0) {
+        // Pencere acik kalsin: kullanici neyin silinemedigini gorsun
+        dugme.disabled = false;
+        dugme.textContent = "Kalıcı olarak sil";
+        durum.textContent = `${silinen} kayıt silindi.`;
+        tumunuSilHataGoster(
+          `${basarisiz.length} kayıt silinemedi: ${basarisiz.join(", ")}. ` +
+          `firestore.rules'taki delete izni yayınlanmış mı kontrol edin.`
+        );
+        await makaralariYukle();
+        return;
+      }
+
+      document.getElementById("tumunu-sil-katman").classList.remove("acik");
+      await makaralariYukle();
+
+    } catch (hata) {
+      tumunuSilCalisiyor = false;
+      dugme.disabled = false;
+      dugme.textContent = "Kalıcı olarak sil";
+      tumunuSilHataGoster("Silinemedi: " + (hata && hata.message ? hata.message : String(hata)));
+    }
+  }
+
+  // --- Ayarlar: kalibrasyon katsayısı ---
+  //
+  // Kaynak: ayarlar/sistem dokümanı, tek alan: kalibrasyonKatsayisi.
+  // Firmware bu değeri açılışta GET ile okuyup olcek.set_scale() ile uygular.
+  // Bu yüzden kaydetmek yetmez, tartının RESET'lenmesi gerekir.
+
+  const AYAR_DOKUMANI = () => doc(db, "ayarlar", "sistem");
+
+  function ayarlarHataGoster(mesaj) {
+    const kutu = document.getElementById("ayarlar-hata");
+    kutu.textContent = mesaj;
+    kutu.classList.add("acik");
+  }
+
+  function ayarlarHataGizle() {
+    const kutu = document.getElementById("ayarlar-hata");
+    kutu.classList.remove("acik");
+    kutu.textContent = "";
+  }
+
+  // Mevcut değeri Firestore'dan okur ve forma yazar.
+  // Doküman henüz yoksa varsayılan gösterilir; ilk kaydetmede oluşturulur.
+  async function ayarlariYukle() {
+    const alan = document.getElementById("ayarlar-kalibrasyon");
+    const durum = document.getElementById("ayarlar-durum");
+
+    durum.textContent = "Yükleniyor...";
+    alan.disabled = true;
+
+    try {
+      const belge = await getDoc(AYAR_DOKUMANI());
+      const deger = belge.exists() ? belge.data().kalibrasyonKatsayisi : undefined;
+
+      if (typeof deger === "number") {
+        alan.value = deger;
+        durum.textContent = `Firestore'daki değer: ${deger}`;
+      } else {
+        alan.value = KALIBRASYON_VARSAYILAN;
+        durum.textContent =
+          `Firestore'da kayıt yok — firmware varsayılanı (${KALIBRASYON_VARSAYILAN}) kullanılıyor.`;
+      }
+    } catch (hata) {
+      // Okunamadıysa formu boş bırakma; kullanıcı yine de yeni değer yazabilsin
+      alan.value = KALIBRASYON_VARSAYILAN;
+      durum.textContent = `Firestore'dan okunamadı (${hata.message}).`;
+    } finally {
+      alan.disabled = false;
+    }
+  }
+
+  function ayarlarAc() {
+    ayarlarHataGizle();
+    document.getElementById("ayarlar-katman").classList.add("acik");
+    ayarlariYukle();
+  }
+
+  // Pencere kapanınca ana sayfaya dönülür; ekranda başka bir şey değişmez.
+  function ayarlarKapat() {
+    ayarlarHataGizle();
+    document.getElementById("ayarlar-katman").classList.remove("acik");
+  }
+
+  // setDoc + merge: doküman yoksa oluşturur, varsa sadece bu alanı günceller.
+  // firestore.rules yalnızca kalibrasyonKatsayisi alanına ve pozitif sayıya
+  // izin veriyor; doğrulamayı burada da yapıyoruz ki kullanıcı
+  // "permission-denied" yerine anlaşılır bir hata görsün.
+  async function ayarlarKaydet() {
+    ayarlarHataGizle();
+
+    const ham = document.getElementById("ayarlar-kalibrasyon").value.trim();
+    const deger = Number(ham);
+
+    if (ham === "" || !Number.isFinite(deger) || deger <= 0) {
+      ayarlarHataGoster("Kalibrasyon katsayısı 0'dan büyük bir sayı olmalı");
+      return;
+    }
+
+    const dugme = document.getElementById("ayarlar-kaydet");
+    dugme.disabled = true;
+    dugme.textContent = "Kaydediliyor...";
+
+    try {
+      await setDoc(AYAR_DOKUMANI(), { kalibrasyonKatsayisi: deger }, { merge: true });
+      ayarlarKapat();
+    } catch (hata) {
+      ayarlarHataGoster("Kaydedilemedi: " + (hata && hata.message ? hata.message : String(hata)));
+    } finally {
+      dugme.disabled = false;
+      dugme.textContent = "Kaydet";
+    }
+  }
+
+  window.kontrolEt = kontrolEt;
+  window.duzenleKapat = duzenleKapat;
+  window.duzenleKaydet = duzenleKaydet;
+  window.ayarlarKapat = ayarlarKapat;
+  window.ayarlarKaydet = ayarlarKaydet;
+  window.tumunuSilKapat = tumunuSilKapat;
+  window.tumunuSilIlerle = tumunuSilIlerle;
+
+  malzemeSecimiDoldur();
+
+  // Net önizleme, dara ve malzeme değiştikçe güncellensin
+  document.getElementById("duzenle-dara").addEventListener("input", netOnizlemeGuncelle);
+  document.getElementById("duzenle-malzeme").addEventListener("change", netOnizlemeGuncelle);
+
+  // Sağ üstteki dişli
+  document.getElementById("ayarlar-ac").addEventListener("click", ayarlarAc);
+
+  // Özet panelindeki "Tüm verileri sil"
+  document.getElementById("tumunu-sil-ac").addEventListener("click", tumunuSilAc);
+
+  // 2. aşamada Enter ile onayla (buton zaten metin doğrulaması yapıyor)
+  document.getElementById("tumunu-sil-metin").addEventListener("keydown", olay => {
+    if (olay.key === "Enter") {
+      olay.preventDefault();
+      tumunuSilIlerle();
+    }
+  });
+
+  // Karartılmış alana tıklayınca veya ESC ile kapat
+  document.getElementById("duzenle-katman").addEventListener("click", olay => {
+    if (olay.target.id === "duzenle-katman") duzenleKapat();
+  });
+  document.getElementById("ayarlar-katman").addEventListener("click", olay => {
+    if (olay.target.id === "ayarlar-katman") ayarlarKapat();
+  });
+  document.getElementById("tumunu-sil-katman").addEventListener("click", olay => {
+    if (olay.target.id === "tumunu-sil-katman") tumunuSilKapat();
+  });
+  document.addEventListener("keydown", olay => {
+    if (olay.key !== "Escape") return;
+    duzenleKapat();
+    ayarlarKapat();
+    tumunuSilKapat();   // silme surerken kendi icinde engelliyor
+  });
+
+  makaralariYukle();
+</script>
+
+</body>
+</html>
